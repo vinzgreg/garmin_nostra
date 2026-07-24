@@ -135,6 +135,29 @@ CREATE TABLE IF NOT EXISTS activity_insights (
     computed_at    TEXT    NOT NULL
 );
 
+-- Best-effort single-sample weather at each activity's start (e.g. for
+-- nostra-mcp's get_activity_insights tool). One row per activity, written
+-- only when a weather lookup succeeded at sync time -- there is no backfill,
+-- so historical activities simply have no row. INSERT OR REPLACE on recompute,
+-- same as the tables above. Wind is km/h; headwind_kmh is signed (+ into the
+-- wind, - with it) and null when the activity had no usable track to project
+-- the wind onto.
+CREATE TABLE IF NOT EXISTS activity_weather (
+    activity_id        INTEGER PRIMARY KEY REFERENCES activities(id),
+    schema_version     INTEGER NOT NULL,
+    temperature_c      REAL,
+    precipitation_mm   REAL,
+    rain_mm            REAL,
+    snowfall_cm        REAL,
+    weather_code       INTEGER,          -- WMO weather-interpretation code
+    wind_speed_kmh     REAL,
+    wind_direction_deg REAL,             -- meteorological: direction wind blows FROM
+    headwind_kmh       REAL,             -- signed net component; null if no track
+    headwind_fraction  REAL,             -- share of distance into a headwind; null if no track
+    wind_relation      TEXT,             -- headwind|tailwind|crosswind|mixed|calm; null if no track
+    computed_at        TEXT    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kudos_sent (
     status_id   TEXT NOT NULL,
     account_id  TEXT NOT NULL,
@@ -707,6 +730,45 @@ class ActivityStore:
     def has_insights(self, activity_id: int) -> bool:
         row = self._conn.execute(
             "SELECT 1 FROM activity_insights WHERE activity_id = ?",
+            (activity_id,),
+        ).fetchone()
+        return row is not None
+
+    # ── Weather (single-sample conditions + head/tailwind) ───────────────────
+
+    def save_weather(self, activity_id: int, weather: dict) -> None:
+        """Store (or replace) single-sample weather for one activity.
+
+        ``weather`` is the dict returned by ``weather.compute_weather``. OR
+        REPLACE so a re-sync of the same activity overwrites cleanly.
+        """
+        self._conn.execute(
+            "INSERT OR REPLACE INTO activity_weather "
+            "(activity_id, schema_version, temperature_c, precipitation_mm, rain_mm, "
+            " snowfall_cm, weather_code, wind_speed_kmh, wind_direction_deg, "
+            " headwind_kmh, headwind_fraction, wind_relation, computed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                activity_id,
+                weather["schema_version"],
+                weather["temperature_c"],
+                weather["precipitation_mm"],
+                weather["rain_mm"],
+                weather["snowfall_cm"],
+                weather["weather_code"],
+                weather["wind_speed_kmh"],
+                weather["wind_direction_deg"],
+                weather["headwind_kmh"],
+                weather["headwind_fraction"],
+                weather["wind_relation"],
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        self._conn.commit()
+
+    def has_weather(self, activity_id: int) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM activity_weather WHERE activity_id = ?",
             (activity_id,),
         ).fetchone()
         return row is not None

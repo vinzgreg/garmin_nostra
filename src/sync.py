@@ -28,6 +28,7 @@ from kudos_machine import KudosMachine
 from map_render import fit_to_gpx, render_map, render_elevation_profile
 from track_signature import compute_track_cells, DEFAULT_CELL_SIZE_M
 from insights import compute_insights_from_gpx, compute_insights_from_fit, SCHEMA_VERSION as INSIGHTS_SCHEMA_VERSION
+from weather import compute_weather
 from format import _is_speed_type
 
 LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
@@ -323,6 +324,21 @@ def process_user(
                 except Exception as exc:
                     logger.error(
                         "[%s] Insights computation failed for %s: %s",
+                        name, garmin_id, exc,
+                    )
+
+                try:
+                    saved_row = store.get_activity(user_id, garmin_id)
+                    weather = compute_weather(
+                        saved_row.get("start_lat"), saved_row.get("start_lon"),
+                        saved_row.get("start_time_utc"),
+                        gpx_bytes=gpx_data, fit_bytes=fit_data,
+                    )
+                    if weather:
+                        store.save_weather(saved_row["id"], weather)
+                except Exception as exc:
+                    logger.error(
+                        "[%s] Weather computation failed for %s: %s",
                         name, garmin_id, exc,
                     )
 
@@ -633,6 +649,21 @@ def process_user_wahoo(
                             "[%s] Insights computation failed for %s: %s",
                             name, wahoo_id, exc,
                         )
+
+                try:
+                    saved_row = store.get_wahoo_activity(user_id, wahoo_id)
+                    weather = compute_weather(
+                        saved_row.get("start_lat"), saved_row.get("start_lon"),
+                        saved_row.get("start_time_utc"),
+                        gpx_bytes=gpx_data, fit_bytes=fit_data,
+                    )
+                    if weather:
+                        store.save_weather(saved_row["id"], weather)
+                except Exception as exc:
+                    logger.error(
+                        "[%s] Weather computation failed for %s: %s",
+                        name, wahoo_id, exc,
+                    )
 
                 # ── Wahoo → Garmin sync ───────────────────────────────────
                 if garmin_for_upload and fit_data and not activity_row.get("wahoo_synced_to_garmin"):
