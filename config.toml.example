@@ -73,6 +73,28 @@ token_dir = "/tokens"
 # Wahoo users can optionally sync their activities to Garmin Connect by
 # setting wahoo_sync_to_garmin = true and providing garmin_username +
 # garmin_password in the same block.
+#
+# ── Conditional sync (opt-in, per user, per source) ─────────────────────────
+# conditional_sync_garmin_key = "sync"
+# conditional_sync_wahoo_key  = "sync"
+#
+# Set either key and that source switches from "sync everything" to "sync only
+# what I marked": an activity is synced only when the keyword appears somewhere
+# in its name (case-insensitive substring, so "Ride SYNC" and "resync" match).
+# Unmarked activities are skipped whole — no DB row, no GPX/FIT download, no
+# CalDAV or Mastodon.  The keyword is cut out of the name before storing, so
+# posts read "Morning Ride", not "Morning Ride sync".
+#
+# The decision is re-taken every cycle against the *current* upstream name, so
+# renaming an activity in Garmin Connect / the Wahoo app changes it: add the
+# keyword and the activity syncs on the next run, remove it and a post that has
+# not gone out yet is called off.  A rename only takes effect while the activity
+# is still inside the lookback_days window (see [sync] above) — mark it later
+# than that and it is gone for good.  Leave both keys unset for the default
+# behaviour of syncing everything.
+#
+# Both keys accept env: references, e.g.
+#   conditional_sync_wahoo_key = "env:CONDITIONAL_SYNC_WAHOO_KEY"
 
 [[users]]
 name             = "alice"
@@ -85,6 +107,8 @@ caldav_enabled   = true
 # Suppress Mastodon posts for matching activity types (glob patterns, case-insensitive).
 # Wildcards: * matches any sequence of characters, ? matches one character.
 # mastodon_suppress_types = ["*pilates*", "*strength*", "yoga"]
+# Sync only activities whose name contains this keyword (see notes above).
+# conditional_sync_garmin_key = "sync"
 
 [[users]]
 name             = "bob"
@@ -122,6 +146,7 @@ caldav_enabled   = false
 # wahoo_sync_to_garmin  = true
 # garmin_username       = "carol@example.com"
 # garmin_password       = "env:CAROL_GARMIN_PASSWORD"
+# conditional_sync_wahoo_key = "env:CAROL_CONDITIONAL_SYNC_WAHOO_KEY"
 
 # ── source = "both" — fetch from Wahoo AND Garmin, dedup automatically ──────
 # Wahoo is processed first. Activities are tagged [Wahoo] or [Garmin] in the

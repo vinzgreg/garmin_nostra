@@ -6,6 +6,7 @@ import fcntl
 import fnmatch
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -151,6 +152,36 @@ def _mastodon_visibility(mastodon_public) -> str:
     return "direct"
 
 
+def _apply_sync_keyword(name: str | None, keyword: str | None) -> tuple[bool, str | None]:
+    """Gate one activity on a per-user keyword in its name, and strip the marker.
+
+    Returns ``(should_sync, clean_name)``. With no *keyword* configured the gate
+    is off — everything syncs and the name passes through untouched. Otherwise
+    the test is a case-insensitive substring match against the name as it stands
+    *upstream right now*, never against the stored one (which has already had the
+    marker cut out). That is what makes renames work: an activity the user marks
+    later is picked up on the next cycle, and one they unmark stops before any
+    still-pending post goes out.
+
+    On a match the marker is removed word-wise — "resync test" -> "test" — so it
+    never reaches the DB, Mastodon or CalDAV. A name that was nothing but the
+    marker collapses to None; callers substitute their own fallback.
+    """
+    if not keyword:
+        return True, name
+    needle = keyword.lower()
+    haystack = name or ""
+    if needle not in haystack.lower():
+        return False, name
+    words = haystack.split()
+    kept = [w for w in words if needle not in w.lower()]
+    if len(kept) == len(words):
+        # The keyword spans a word boundary (e.g. "please sync"), so no single
+        # word contains it — cut the matched substring itself instead.
+        kept = re.sub(re.escape(keyword), " ", haystack, flags=re.IGNORECASE).split()
+    return True, " ".join(kept) or None
+
+
 def process_user(
     user_cfg: dict,
     store: ActivityStore,
@@ -169,6 +200,7 @@ def process_user(
     name   = user_cfg["name"]
     handle = user_cfg.get("mastodon_handle")
     caldav_enabled = user_cfg.get("caldav_enabled", False)
+    sync_keyword = (user_cfg.get("conditional_sync_garmin_key") or "").strip() or None
 
     user_id = store.upsert_user(user_cfg)
 
@@ -177,13 +209,25 @@ def process_user(
     # not drag the Garmin window forward and hide un-synced Garmin activities.
     since    = store.get_last_sync_time(user_id, source="GarminNoStra")
     earliest = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-    since    = max(since, earliest)
+    if sync_keyword:
+        # An unmarked activity leaves no DB row at all, so last_sync would march
+        # straight past it and a later rename could never be noticed. Re-scan the
+        # full lookback window every cycle instead — with conditional sync on,
+        # that window *is* the horizon within which renames still take effect.
+        since = earliest
+    else:
+        since = max(since, earliest)
     # Always look back at least 2 hours so that recently-saved activities
     # are re-fetched — Garmin may not have finished computing all metrics
     # (e.g. averagePower for trainer workouts) at initial sync time.
     metrics_cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
     since = min(since, metrics_cutoff)
     logger.info("[%s] Syncing activities since %s.", name, since.isoformat())
+    if sync_keyword:
+        logger.info(
+            "[%s] Conditional sync active — only activities whose name contains "
+            "%r are synced.", name, sync_keyword,
+        )
 
     garmin = GarminClient(
         username=user_cfg["garmin_username"],
@@ -207,6 +251,19 @@ def process_user(
         for idx, act in enumerate(activities, 1):
             garmin_id = str(act["activityId"])
             logger.info("[%s] Activity %d/%d: %s", name, idx, found, garmin_id)
+
+            # ── Conditional sync gate ──────────────────────────────────────
+            # Checked before anything else so an unmarked activity costs one
+            # dict lookup and nothing more: no DB row, no GPX/FIT download, no
+            # integrations. It is also re-evaluated for activities already in
+            # the DB, so removing the marker halts a post that is still pending.
+            sync_ok, clean_name = _apply_sync_keyword(act.get("activityName"), sync_keyword)
+            if not sync_ok:
+                logger.info(
+                    "[%s] Skipping activity %s — name %r does not contain %r.",
+                    name, garmin_id, act.get("activityName"), sync_keyword,
+                )
+                continue
 
             # Check DB for this activity
             logger.debug("[%s] DB lookup for %s", name, garmin_id)
@@ -288,6 +345,7 @@ def process_user(
                 activity_row = store.save_activity(
                     user_id, act, gpx_path, fit_path,
                     name_prefix="[Garmin] " if tag_source else None,
+                    name_override=(clean_name or "Activity") if sync_keyword else None,
                 )
                 logger.info("[%s] New activity saved: %s", name, garmin_id)
 
@@ -375,6 +433,17 @@ def process_user(
                 # Skip suppressed activities and those already fully processed
                 if existing.get("suppressed") or (existing["caldav_pushed"] and existing["mastodon_posted"]):
                     continue
+                # Under conditional sync the user edits activity names as a
+                # matter of course, so the name behind a still-pending post may
+                # be stale. Refresh it so what goes out matches Garmin now.
+                if sync_keyword and not existing.get("mastodon_posted"):
+                    refreshed = ("[Garmin] " if tag_source else "") + (clean_name or "Activity")
+                    if refreshed != existing.get("activity_name"):
+                        store.update_activity_name(user_id, garmin_id, refreshed)
+                        logger.info(
+                            "[%s] Activity %s renamed upstream — stored name updated to %r.",
+                            name, garmin_id, refreshed,
+                        )
                 # Backfill metrics that Garmin may have computed since the
                 # initial sync (e.g. averagePower for trainer workouts).
                 # Only fills NULLs — never overwrites existing values.
@@ -469,6 +538,7 @@ def process_user_wahoo(
     name   = user_cfg["name"]
     handle = user_cfg.get("mastodon_handle")
     caldav_enabled = user_cfg.get("caldav_enabled", False)
+    sync_keyword = (user_cfg.get("conditional_sync_wahoo_key") or "").strip() or None
 
     user_id = store.upsert_user(user_cfg)
 
@@ -479,13 +549,26 @@ def process_user_wahoo(
     # not merely defer them.
     since    = store.get_last_sync_time(user_id, source="WahooNoStra")
     earliest = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-    since    = max(since, earliest)
+    if sync_keyword:
+        # See the Garmin path: an unmarked workout leaves no DB row, so the
+        # window has to stay pinned to the full lookback or a later rename would
+        # fall behind last_sync and never be reconsidered. Widening `since` also
+        # widens the API's `updated_after` filter, which is what surfaces an
+        # edited old workout in the first place.
+        since = earliest
+    else:
+        since = max(since, earliest)
     # Mirror the Garmin path's 2-hour re-look floor so recently-saved workouts
     # are re-fetched (pending retries, late-arriving FIT data) rather than
     # falling just outside the window on the next cycle.
     metrics_cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
     since = min(since, metrics_cutoff)
     logger.info("[%s] (Wahoo) Syncing workouts since %s.", name, since.isoformat())
+    if sync_keyword:
+        logger.info(
+            "[%s] (Wahoo) Conditional sync active — only workouts whose name "
+            "contains %r are synced.", name, sync_keyword,
+        )
 
     wahoo = WahooClient(
         client_id=user_cfg["wahoo_client_id"],
@@ -533,6 +616,18 @@ def process_user_wahoo(
 
             logger.info("[%s] Wahoo workout %d/%d: %s", name, idx, found, wahoo_id)
 
+            # ── Conditional sync gate ─────────────────────────────────────
+            # Before the summary fetch, so an unmarked workout costs no API
+            # call, no FIT download and no DB row. Re-evaluated for known
+            # workouts too — see the Garmin path.
+            sync_ok, clean_name = _apply_sync_keyword(workout.get("name"), sync_keyword)
+            if not sync_ok:
+                logger.info(
+                    "[%s] Skipping workout %s — name %r does not contain %r.",
+                    name, wahoo_id, workout.get("name"), sync_keyword,
+                )
+                continue
+
             existing = store.get_wahoo_activity(user_id, wahoo_id)
 
             starts_str = workout.get("starts") or ""
@@ -572,6 +667,10 @@ def process_user_wahoo(
                     continue
 
                 activity_row = map_wahoo_activity(user_id, workout, summary)
+                if sync_keyword:
+                    # map_wahoo_activity() still sees the raw title, so its
+                    # "KICKR" indoor heuristic is unaffected by the strip.
+                    activity_row["activity_name"] = clean_name or "Workout"
 
                 fit_path = None
                 fit_data = None
@@ -691,6 +790,17 @@ def process_user_wahoo(
                 # Garmin known-activity branch.
                 map_path = store.map_path(name, wahoo_id)
                 elevation_path = store.elevation_profile_path(name, wahoo_id)
+                # Pick up an upstream rename while the post is still pending —
+                # see the Garmin path.
+                if sync_keyword and not existing.get("mastodon_posted"):
+                    refreshed = ("[Wahoo] " if tag_source else "") + (clean_name or "Workout")
+                    if refreshed != existing.get("activity_name"):
+                        store.update_activity_name(user_id, wahoo_id, refreshed)
+                        activity_row = store.get_wahoo_activity(user_id, wahoo_id) or existing
+                        logger.info(
+                            "[%s] Workout %s renamed upstream — stored name updated to %r.",
+                            name, wahoo_id, refreshed,
+                        )
                 # Retry wahoo→garmin if still pending (independent of mastodon/caldav)
                 if (
                     garmin_for_upload

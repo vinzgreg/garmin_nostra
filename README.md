@@ -19,6 +19,7 @@ Messages and calendar entries are formatted in **German** with metric units.
 |---|---|
 | Multi-user | One `[[users]]` block per account (Garmin or Wahoo) |
 | Wahoo support | Sync from Wahoo Cloud API; optionally upload activities to Garmin Connect |
+| Conditional sync | Optional per-user, per-source opt-in: sync only activities whose name contains a keyword, and rename an activity later to change your mind |
 | Mastodon post | Bot mentions the user; visibility is `public`, `unlisted`, or `direct` (DM) per user |
 | Activity stats | Duration, distance, pace/speed, elevation, power, heart rate |
 | Map image | GPX track rendered as PNG, attached to the DM |
@@ -430,6 +431,57 @@ One block per account (Garmin or Wahoo):
 | `mastodon_suppress_types` | `[]` | List of glob patterns (case-insensitive) to suppress Mastodon posts for matching activity types. Example: `["*pilates*", "*strength*", "yoga"]`. Wildcards: `*` matches any characters, `?` matches one character. Suppressed activities are marked as posted (no retry). |
 | `caldav_enabled` | `false` | Set `true` to push CalDAV events for this user |
 | `suppressKudos` | `false` | Set `true` to opt this user out of kudos replies. KudosMachine is also automatically skipped when `mastodon_public = false` (DMs cannot be favourited). |
+| `conditional_sync_garmin_key` | — | Sync only Garmin activities whose name contains this keyword — see [conditional sync](#conditional-sync) |
+| `conditional_sync_wahoo_key` | — | Same, for Wahoo workouts |
+
+---
+
+## Conditional sync
+
+By default every activity found in the sync window is synced. Set a keyword and
+that source flips to the opposite default — nothing is synced unless you mark it:
+
+```toml
+[[users]]
+name = "alice"
+source = "both"
+conditional_sync_garmin_key = "sync"
+conditional_sync_wahoo_key  = "sync"
+```
+
+Name an activity `Feierabendrunde sync` in Garmin Connect or the Wahoo app and it
+is synced; leave it as `Feierabendrunde` and it is skipped. The two keys are
+independent — set only one to gate a single source, or give each a different
+keyword. Both accept `env:` references
+(`conditional_sync_wahoo_key = "env:CONDITIONAL_SYNC_WAHOO_KEY"`).
+
+**Matching** is a case-insensitive substring test, so `Ride SYNC`, `sync ride`
+and `resync` all match. On a match the marker is dropped from the name before
+anything is stored, so the Mastodon post and CalDAV event read
+`Feierabendrunde` — the whole word containing the keyword goes, not just the
+letters (`resync test` → `test`).
+
+**Skipping is total.** An unmarked activity costs one string comparison: no API
+detail call, no GPX/FIT download, no map or insights, no database row, nothing
+posted. It leaves no trace at all, which is what makes the next point work.
+
+**Renaming works in both directions.** The keyword is re-checked every cycle
+against the name as it currently stands upstream, never against the stored one:
+
+- Mark an activity you originally left alone → it syncs in full on the next run.
+- Unmark one whose post has not gone out yet (indoor rides defer one cycle, and
+  failed posts are retried) → the post is called off.
+- Rename a marked activity while its post is still pending → the new name is
+  what gets posted.
+
+Already-posted activities are left alone; unmarking one does not delete it or
+retract the post.
+
+**The lookback window is the deadline.** With a keyword set, each run rescans the
+full `lookback_days` window (default 30) instead of resuming from the last synced
+activity — that is what lets a skipped activity be reconsidered at all, since it
+left no row to resume from. Mark an activity older than that and it stays gone.
+Raise `lookback_days` in `[sync]` if you want a longer grace period.
 
 ---
 
@@ -752,6 +804,7 @@ Fixtures in `tests/fixtures/` are anonymized JSON files — no real GPS coordina
 - **Migration resilience** — a row with malformed `raw_json` does not crash store construction (json_extract backfills are `json_valid`-guarded)
 - **10-minute gate** — activities younger than 10 minutes are skipped until the next cycle
 - **Indoor cycling deferral** — integrations (Mastodon, CalDAV) deferred to next cycle so Garmin finishes computing power
+- **Conditional sync** — keyword matching and word-wise stripping; an unmarked activity leaves no row and triggers no download or API detail call; renaming into the keyword syncs it on the next cycle, renaming out of it halts a still-pending post, and renaming a pending one posts the new name
 
 ### Run only specific tests
 

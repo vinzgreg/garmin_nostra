@@ -523,13 +523,18 @@ class ActivityStore:
         gpx_path: Path | None = None,
         fit_path: Path | None = None,
         name_prefix: str | None = None,
+        name_override: str | None = None,
     ) -> dict:
         """
         Insert activity into DB (ignore if already exists).
         Returns the mapped row dict (usable for message formatting).
         *name_prefix* (e.g. "[Garmin] ") is prepended to activity_name when set.
+        *name_override* replaces the activity name outright (conditional sync
+        strips its keyword out of it); raw_json keeps the untouched original.
         """
         row = _map_activity(user_id, raw_activity)
+        if name_override is not None:
+            row["activity_name"] = name_override
         if name_prefix:
             row["activity_name"] = name_prefix + (row.get("activity_name") or "Activity")
         if gpx_path:
@@ -586,6 +591,22 @@ class ActivityStore:
                 "user_id":            user_id,
                 "garmin_id":          garmin_id,
             },
+        )
+        self._conn.commit()
+
+    def update_activity_name(
+        self, user_id: int, garmin_activity_id: str, activity_name: str
+    ) -> None:
+        """Overwrite the stored name of an activity.
+
+        Used by conditional sync, where the user renames activities upstream to
+        control what gets synced: a rename between two cycles has to reach a
+        post that hasn't gone out yet. raw_json is deliberately left alone — it
+        stays the payload as it was first fetched.
+        """
+        self._conn.execute(
+            "UPDATE activities SET activity_name = ? WHERE user_id = ? AND garmin_activity_id = ?",
+            (activity_name, user_id, garmin_activity_id),
         )
         self._conn.commit()
 

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from sync import process_user, process_user_wahoo
+from sync import _apply_sync_keyword, process_user, process_user_wahoo
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -576,3 +576,198 @@ def test_both_mode_garmin_duplicate_suppressed(MockWahoo, MockGarmin, mock_rende
     if garmin_fetched is not None:
         assert garmin_fetched["suppressed"] is not None
         assert garmin_fetched["mastodon_posted"] == 0
+
+
+# ── Conditional sync — keyword gate ───────────────────────────────────────────
+
+@pytest.mark.parametrize("name, expected", [
+    ("Morning Ride sync", (True, "Morning Ride")),
+    ("SYNC ride",         (True, "ride")),
+    ("resync test",       (True, "test")),
+    ("sync",              (True, None)),          # nothing left but the marker
+    ("Morning Ride",      (False, "Morning Ride")),
+    ("",                  (False, "")),
+    (None,                (False, None)),
+])
+def test_apply_sync_keyword(name, expected):
+    assert _apply_sync_keyword(name, "sync") == expected
+
+
+def test_apply_sync_keyword_disabled_passes_everything_through():
+    assert _apply_sync_keyword("Morning Ride", None) == (True, "Morning Ride")
+    assert _apply_sync_keyword("Morning Ride", "") == (True, "Morning Ride")
+
+
+def test_apply_sync_keyword_spanning_words():
+    """A multi-word keyword matches no single word — the substring is cut instead."""
+    assert _apply_sync_keyword("Ride please sync now", "please sync") == (True, "Ride now")
+
+
+@patch("sync.render_map", return_value=None)
+@patch("sync.GarminClient")
+def test_garmin_unmarked_activity_leaves_no_row(MockGarmin, mock_render, store, garmin_running):
+    act = _old_enough(garmin_running)          # "Morning Run" — no keyword
+    client = _make_garmin_client([act])
+    MockGarmin.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({"conditional_sync_garmin_key": "sync"})
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    assert store.get_activity(uid, str(garmin_running["activityId"])) is None
+    bot.post_activity.assert_not_called()
+    client.get_gpx.assert_not_called()
+    client.get_fit.assert_not_called()
+
+
+@patch("sync.render_map", return_value=None)
+@patch("sync.GarminClient")
+def test_garmin_marked_activity_syncs_with_keyword_stripped(MockGarmin, mock_render, store, garmin_running):
+    act = _old_enough(garmin_running)
+    act["activityName"] = "Morning Run sync"
+    MockGarmin.return_value = _make_garmin_client([act])
+    bot = _make_bot()
+    cfg = _base_user_cfg({"conditional_sync_garmin_key": "sync"})
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    fetched = store.get_activity(uid, str(garmin_running["activityId"]))
+    assert fetched["activity_name"] == "Morning Run"
+    assert fetched["mastodon_posted"] == 1
+    # raw_json keeps the untouched upstream name
+    assert json.loads(fetched["raw_json"])["activityName"] == "Morning Run sync"
+
+
+@patch("sync.render_map", return_value=None)
+@patch("sync.GarminClient")
+def test_garmin_rename_into_keyword_is_picked_up_on_next_cycle(MockGarmin, mock_render, store, garmin_running):
+    """An activity skipped for lacking the keyword syncs once the user adds it."""
+    act = _old_enough(garmin_running)
+    client = _make_garmin_client([act])
+    MockGarmin.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({"conditional_sync_garmin_key": "sync"})
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+    uid = store.upsert_user(cfg)
+    assert store.get_activity(uid, str(garmin_running["activityId"])) is None
+
+    # User renames the activity in Garmin Connect, then the next cycle runs
+    act["activityName"] = "Morning Run sync"
+    client.get_activities_since.return_value = [act]
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+
+    fetched = store.get_activity(uid, str(garmin_running["activityId"]))
+    assert fetched is not None
+    assert fetched["activity_name"] == "Morning Run"
+    bot.post_activity.assert_called_once()
+
+
+@patch("sync.render_map", return_value=None)
+@patch("sync.GarminClient")
+def test_garmin_rename_refreshes_name_of_pending_post(MockGarmin, mock_render, store, garmin_indoor_cycling):
+    """Indoor cycling defers its post one cycle — a rename in between must reach it."""
+    act = _old_enough(garmin_indoor_cycling)
+    act["activityName"] = "Trainer sync"
+    client = _make_garmin_client([act])
+    MockGarmin.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({"conditional_sync_garmin_key": "sync"})
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+    uid = store.upsert_user(cfg)
+    assert store.get_activity(uid, str(garmin_indoor_cycling["activityId"]))["activity_name"] == "Trainer"
+    bot.post_activity.assert_not_called()
+
+    act["activityName"] = "Sweet Spot 2x20 sync"
+    client.get_activities_since.return_value = [act]
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+
+    fetched = store.get_activity(uid, str(garmin_indoor_cycling["activityId"]))
+    assert fetched["activity_name"] == "Sweet Spot 2x20"
+    assert fetched["mastodon_posted"] == 1
+    # The post carries the refreshed name, not the one stored on the first pass
+    assert bot.post_activity.call_args[0][1]["activity_name"] == "Sweet Spot 2x20"
+
+
+@patch("sync.render_map", return_value=None)
+@patch("sync.GarminClient")
+def test_garmin_removing_keyword_halts_a_pending_post(MockGarmin, mock_render, store, garmin_indoor_cycling):
+    act = _old_enough(garmin_indoor_cycling)
+    act["activityName"] = "Trainer sync"
+    client = _make_garmin_client([act])
+    MockGarmin.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({"conditional_sync_garmin_key": "sync"})
+
+    process_user(cfg, store, bot, None, lookback_days=7)   # stored, post deferred
+    bot.post_activity.assert_not_called()
+
+    act["activityName"] = "Trainer"                        # user removes the marker
+    client.get_activities_since.return_value = [act]
+
+    process_user(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    bot.post_activity.assert_not_called()
+    assert store.get_activity(uid, str(garmin_indoor_cycling["activityId"]))["mastodon_posted"] == 0
+
+
+@patch("sync.WahooClient")
+def test_wahoo_unmarked_workout_costs_no_api_call(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    workout = dict(wahoo_workout_cycling)      # "Outdoor Ride" — no keyword
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    client = _make_wahoo_client([workout], summary=wahoo_summary_cycling)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+        "conditional_sync_wahoo_key": "sync",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    assert store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"])) is None
+    client.get_workout_summary.assert_not_called()
+    client.get_fit.assert_not_called()
+    bot.post_activity.assert_not_called()
+
+
+@patch("sync.WahooClient")
+def test_wahoo_rename_into_keyword_is_picked_up_on_next_cycle(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    workout = dict(wahoo_workout_cycling)
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    client = _make_wahoo_client([workout], summary=wahoo_summary_cycling)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+        "conditional_sync_wahoo_key": "sync",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+    uid = store.upsert_user(cfg)
+    assert store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"])) is None
+
+    workout["name"] = "Outdoor Ride sync"
+    client.get_workouts_since.return_value = [workout]
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    fetched = store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"]))
+    assert fetched is not None
+    assert fetched["activity_name"] == "Outdoor Ride"
+    bot.post_activity.assert_called_once()
