@@ -266,3 +266,22 @@ class GarminClient:
             raise TimeoutError(f"FIT download timed out after {timeout}s")
         finally:
             ex.shutdown(wait=False)
+
+    def delete_activity(self, activity_id: int | str, timeout: int = 30) -> None:
+        """Delete *activity_id* from Garmin Connect. Irreversible.
+
+        Used only by the operator tool scripts/purge_activities.py — the sync
+        pipeline never deletes anything upstream.
+        """
+        import concurrent.futures
+
+        client = self._client_()
+
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = ex.submit(client.delete_activity, activity_id)
+        try:
+            future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            raise TimeoutError(f"Activity delete timed out after {timeout}s")
+        finally:
+            ex.shutdown(wait=False)
