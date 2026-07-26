@@ -201,45 +201,54 @@ def test_map_wahoo_unknown_timezone_falls_back_to_utc(wahoo_workout_cycling):
 
 # ── Wahoo's two name fields ───────────────────────────────────────────────────
 
-def test_display_name_prefers_an_edited_summary_name():
+def test_display_name_prefers_the_summary_name():
     """A rename in the app lands on the summary; the device title stays put."""
     workout = {"id": "80", "name": "Radfahren",
-               "workout_summary": {"name": "Thurner", "edited": True}}
-    assert wahoo_display_name(workout) == "Thurner"
+               "workout_summary": {"name": "Bad Krozingen", "edited": None}}
+    assert wahoo_display_name(workout) == "Bad Krozingen"
 
 
-def test_display_name_ignores_an_unedited_differing_summary_name():
-    """Untouched workouts differ too ("ANDERE" vs a tidier summary) — not renames."""
-    workout = {"id": "81", "name": "ANDERE",
-               "workout_summary": {"name": "Indoor-Radfahren", "edited": None}}
-    assert wahoo_display_name(workout) == "ANDERE"
+def test_display_name_does_not_key_off_the_edited_flag():
+    """'edited' marks an edit to the workout data, not a rename — see the docstring.
+
+    Both cases below are real shapes: a rename arrives with edited=None, and
+    edited=True shows up on workouts whose two names are identical.
+    """
+    renamed = {"id": "81", "name": "Radfahren",
+               "workout_summary": {"name": "Bad Krozingen #sv", "edited": None}}
+    assert wahoo_display_name(renamed) == "Bad Krozingen #sv"
+
+    untouched = {"id": "82", "name": "KICKR",
+                 "workout_summary": {"name": "KICKR", "edited": True}}
+    assert wahoo_display_name(untouched) == "KICKR"
 
 
-def test_display_name_falls_back_to_summary_when_device_title_missing():
-    workout = {"id": "82", "name": None,
-               "workout_summary": {"name": "Indoor-Radfahren", "edited": None}}
-    assert wahoo_display_name(workout) == "Indoor-Radfahren"
+def test_display_name_falls_back_to_device_title_when_summary_has_no_name():
+    """Older workouts carry a summary with no name at all."""
+    workout = {"id": "83", "name": "9 Von Neuhaus um Aiplspitz",
+               "workout_summary": {"name": None, "edited": None}}
+    assert wahoo_display_name(workout) == "9 Von Neuhaus um Aiplspitz"
 
 
 def test_display_name_without_any_summary():
-    assert wahoo_display_name({"id": "83", "name": "Radfahren"}) == "Radfahren"
+    assert wahoo_display_name({"id": "84", "name": "Radfahren"}) == "Radfahren"
 
 
 def test_display_name_uses_explicit_summary_argument():
     """Callers holding a separately fetched summary get the same answer."""
-    workout = {"id": "84", "name": "Radfahren"}
-    assert wahoo_display_name(workout, {"name": "Thurner", "edited": True}) == "Thurner"
+    workout = {"id": "85", "name": "Radfahren"}
+    assert wahoo_display_name(workout, {"name": "Thurner"}) == "Thurner"
 
 
 def test_map_wahoo_activity_stores_the_rename():
-    workout = {"id": "85", "name": "Radfahren", "workout_type_id": 0}
-    row = map_wahoo_activity(1, workout, {"name": "Thurner", "edited": True})
+    workout = {"id": "86", "name": "Radfahren", "workout_type_id": 0}
+    row = map_wahoo_activity(1, workout, {"name": "Thurner"})
     assert row["activity_name"] == "Thurner"
 
 
 def test_kickr_heuristic_survives_a_rename():
     """Renaming a trainer session must not turn it back into an outdoor ride."""
-    workout = {"id": "86", "name": "KICKR Core Ride", "workout_type_id": 0}
-    row = map_wahoo_activity(1, workout, {"name": "Zwift Alpe du Zwift", "edited": True})
+    workout = {"id": "87", "name": "KICKR Core Ride", "workout_type_id": 0}
+    row = map_wahoo_activity(1, workout, {"name": "Zwift Alpe du Zwift"})
     assert row["activity_type"] == "indoor_cycling"
     assert row["activity_name"] == "Zwift Alpe du Zwift"

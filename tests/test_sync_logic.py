@@ -775,15 +775,19 @@ def test_wahoo_rename_into_keyword_is_picked_up_on_next_cycle(MockWahoo, store, 
 
 # ── Wahoo's two name fields ───────────────────────────────────────────────────
 # workout["name"] is the head unit's title and never changes; a rename in the
-# Wahoo app writes workout_summary["name"] with edited=True. Reading only the
-# former made conditional sync impossible to trigger, since the top-level name
-# is the one field a user cannot edit.
+# Wahoo app writes workout_summary["name"]. Reading only the former made
+# conditional sync impossible to trigger, since the top-level name is the one
+# field a user cannot edit.
 
 def _renamed(workout: dict, new_name: str) -> dict:
-    """Return *workout* renamed the way the Wahoo app does it."""
+    """Return *workout* renamed the way the Wahoo app does it.
+
+    The rename goes on the summary and the device title is left alone —
+    deliberately without touching 'edited', which upstream does not set for a
+    rename (see wahoo_display_name).
+    """
     out = dict(workout)
-    out["workout_summary"] = {**(workout.get("workout_summary") or {}),
-                              "name": new_name, "edited": True}
+    out["workout_summary"] = {**(workout.get("workout_summary") or {}), "name": new_name}
     return out
 
 
@@ -796,7 +800,7 @@ def test_wahoo_keyword_in_app_rename_is_honoured(MockWahoo, store, wahoo_workout
     ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     assert workout["name"] == "Outdoor Ride"  # device title untouched, as upstream
 
-    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen sync", "edited": True}
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen sync"}
     client = _make_wahoo_client([workout], summary=summary)
     MockWahoo.return_value = client
     bot = _make_bot()
@@ -824,7 +828,7 @@ def test_wahoo_keyword_on_device_title_still_honoured(MockWahoo, store, wahoo_wo
         datetime.now(timezone.utc) - timedelta(hours=2)
     ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen", "edited": True}
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen"}
     client = _make_wahoo_client([workout], summary=summary)
     MockWahoo.return_value = client
     bot = _make_bot()
@@ -875,7 +879,7 @@ def test_wahoo_rename_reaches_mastodon_without_conditional_sync(MockWahoo, store
         datetime.now(timezone.utc) - timedelta(hours=2)
     ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen", "edited": True}
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen"}
     client = _make_wahoo_client([workout], summary=summary)
     MockWahoo.return_value = client
     bot = _make_bot()

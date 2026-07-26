@@ -356,23 +356,27 @@ def wahoo_display_name(workout: dict, summary: dict | None = None) -> str | None
     Wahoo stores two names and they are not the same field. workout["name"] is
     the title the head unit recorded -- "Radfahren", "KICKR" -- and it never
     changes afterwards. Renaming a workout in the Wahoo app writes to the
-    summary instead, as workout_summary["name"] with edited=True, leaving the
-    top-level name untouched. So the only name a user can actually influence is
-    the nested one, and any code that reads workout["name"] alone can never see
-    a rename.
+    summary instead, as workout_summary["name"], leaving the top-level name
+    untouched. So the only name a user can actually influence is the nested
+    one, and any code that reads workout["name"] alone can never see a rename.
 
-    An edited summary name wins; otherwise the device title stands. The test is
-    the explicit *edited* flag rather than "the two names differ", because they
-    also differ for workouts nobody touched -- a generic "ANDERE" carries a
-    tidier "Indoor-Radfahren" on its summary -- and those are not renames.
+    The summary's name therefore wins whenever it has one, with the device
+    title as the fallback for the many older workouts whose summary carries no
+    name at all. Note there is no flag to key off instead: workout_summary's
+    "edited" looks like it should mark a rename and does not -- it is set on
+    274 of 613 workouts in the account this was traced on, nearly all of them
+    with both names identical, so it marks an edit to the workout *data* (a
+    trim or crop). Renames turn up with edited=None just as often.
+
+    Callers wanting the *device* title -- the indoor-trainer heuristic in
+    map_wahoo_activity() is the one that does -- should read workout["name"]
+    directly; that is exactly the field a rename leaves alone.
 
     *summary* is for callers that already fetched it; otherwise the copy the
     workouts list embeds is used, so this costs no extra API call.
     """
     ws = summary if summary is not None else (workout.get("workout_summary") or {})
-    if ws.get("edited") and ws.get("name"):
-        return ws["name"]
-    return workout.get("name") or ws.get("name")
+    return ws.get("name") or workout.get("name")
 
 
 def _safe_float(value: Any) -> float | None:

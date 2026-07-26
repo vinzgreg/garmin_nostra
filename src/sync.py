@@ -627,7 +627,8 @@ def process_user_wahoo(
             # app lands on the summary while the head unit's title stays put
             # (see wahoo_display_name). Marking either one counts — a user who
             # named the workout "#sv" on the ELEMNT itself means it just as much
-            # as one who typed it into the app afterwards.
+            # as one who typed it into the app afterwards. Testing both also
+            # means the gate does not depend on which field wins for display.
             device_name  = workout.get("name")
             display_name = wahoo_display_name(workout)
             sync_ok, clean_name = _apply_sync_keyword(display_name, sync_keyword)
