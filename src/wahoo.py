@@ -350,6 +350,31 @@ def wahoo_activity_type(workout_type_id: int | None) -> str:
     return mapped
 
 
+def wahoo_display_name(workout: dict, summary: dict | None = None) -> str | None:
+    """Return the workout name as the *user* sees it, rename included.
+
+    Wahoo stores two names and they are not the same field. workout["name"] is
+    the title the head unit recorded -- "Radfahren", "KICKR" -- and it never
+    changes afterwards. Renaming a workout in the Wahoo app writes to the
+    summary instead, as workout_summary["name"] with edited=True, leaving the
+    top-level name untouched. So the only name a user can actually influence is
+    the nested one, and any code that reads workout["name"] alone can never see
+    a rename.
+
+    An edited summary name wins; otherwise the device title stands. The test is
+    the explicit *edited* flag rather than "the two names differ", because they
+    also differ for workouts nobody touched -- a generic "ANDERE" carries a
+    tidier "Indoor-Radfahren" on its summary -- and those are not renames.
+
+    *summary* is for callers that already fetched it; otherwise the copy the
+    workouts list embeds is used, so this costs no extra API call.
+    """
+    ws = summary if summary is not None else (workout.get("workout_summary") or {})
+    if ws.get("edited") and ws.get("name"):
+        return ws["name"]
+    return workout.get("name") or ws.get("name")
+
+
 def _safe_float(value: Any) -> float | None:
     """Convert a Wahoo summary value (often returned as string) to float, or None."""
     if value is None:
@@ -381,9 +406,10 @@ def map_wahoo_activity(user_id: int, workout: dict, summary: dict) -> dict:
     # cycling type ID rather than an indoor one, so the numeric type map alone
     # would render them with a map/elevation profile they have no GPS for.
     # The device name in the workout title is the only reliable indoor tell,
-    # hence this string heuristic. It's a title match, so a user who renames a
-    # workout can defeat it — acceptable, as the fallback is just the outdoor
-    # cycling type.
+    # hence this string heuristic. Deliberately the *device* title and not
+    # wahoo_display_name(): a rename in the app writes to the summary and
+    # leaves this field alone, so the tell survives the user retitling their
+    # KICKR session to something else entirely.
     workout_name = workout.get("name") or summary.get("name") or ""
     if "KICKR" in workout_name.upper():
         activity_type = "indoor_cycling"
@@ -418,7 +444,10 @@ def map_wahoo_activity(user_id: int, workout: dict, summary: dict) -> dict:
         # Raw name only — any "[Wahoo] " source tag is applied at save time
         # (ActivityStore.save_wahoo_activity), the same way Garmin's "[Garmin] "
         # tag is, so it appears only when source tagging is requested.
-        "activity_name":           workout.get("name") or summary.get("name") or "Workout",
+        # The user's rename if there is one, else the device title — reading
+        # workout["name"] first would pin every activity to the device title
+        # and drop renames before they ever reach Mastodon or CalDAV.
+        "activity_name":           wahoo_display_name(workout, summary) or "Workout",
         "activity_type":           activity_type,
         "sport_type":              activity_type,
         "start_time_utc":          start_utc,

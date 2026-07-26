@@ -771,3 +771,122 @@ def test_wahoo_rename_into_keyword_is_picked_up_on_next_cycle(MockWahoo, store, 
     assert fetched is not None
     assert fetched["activity_name"] == "Outdoor Ride"
     bot.post_activity.assert_called_once()
+
+
+# ── Wahoo's two name fields ───────────────────────────────────────────────────
+# workout["name"] is the head unit's title and never changes; a rename in the
+# Wahoo app writes workout_summary["name"] with edited=True. Reading only the
+# former made conditional sync impossible to trigger, since the top-level name
+# is the one field a user cannot edit.
+
+def _renamed(workout: dict, new_name: str) -> dict:
+    """Return *workout* renamed the way the Wahoo app does it."""
+    out = dict(workout)
+    out["workout_summary"] = {**(workout.get("workout_summary") or {}),
+                              "name": new_name, "edited": True}
+    return out
+
+
+@patch("sync.WahooClient")
+def test_wahoo_keyword_in_app_rename_is_honoured(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    """A marker typed into the Wahoo app syncs, though the device title lacks it."""
+    workout = _renamed(wahoo_workout_cycling, "Bad Krozingen sync")
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    assert workout["name"] == "Outdoor Ride"  # device title untouched, as upstream
+
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen sync", "edited": True}
+    client = _make_wahoo_client([workout], summary=summary)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+        "conditional_sync_wahoo_key": "sync",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    fetched = store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"]))
+    assert fetched is not None
+    # Stored under the rename, marker stripped — not the device's "Outdoor Ride".
+    assert fetched["activity_name"] == "Bad Krozingen"
+
+
+@patch("sync.WahooClient")
+def test_wahoo_keyword_on_device_title_still_honoured(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    """Marking the workout on the ELEMNT itself counts too, rename or not."""
+    workout = _renamed(wahoo_workout_cycling, "Bad Krozingen")   # rename, no marker
+    workout["name"] = "Outdoor Ride sync"                        # marker on the device
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen", "edited": True}
+    client = _make_wahoo_client([workout], summary=summary)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+        "conditional_sync_wahoo_key": "sync",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    fetched = store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"]))
+    assert fetched is not None
+    # The marker was never in the name we store, so there is nothing to strip.
+    assert fetched["activity_name"] == "Bad Krozingen"
+
+
+@patch("sync.WahooClient")
+def test_wahoo_unmarked_rename_still_costs_no_api_call(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    """Renaming without the marker does not sneak a workout past the gate."""
+    workout = _renamed(wahoo_workout_cycling, "Bad Krozingen")
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    client = _make_wahoo_client([workout], summary=wahoo_summary_cycling)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+        "conditional_sync_wahoo_key": "sync",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    assert store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"])) is None
+    client.get_workout_summary.assert_not_called()
+
+
+@patch("sync.WahooClient")
+def test_wahoo_rename_reaches_mastodon_without_conditional_sync(MockWahoo, store, wahoo_workout_cycling, wahoo_summary_cycling):
+    """With no keyword configured at all, a rename is still what gets posted."""
+    workout = _renamed(wahoo_workout_cycling, "Bad Krozingen")
+    workout["starts"] = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    summary = {**wahoo_summary_cycling, "name": "Bad Krozingen", "edited": True}
+    client = _make_wahoo_client([workout], summary=summary)
+    MockWahoo.return_value = client
+    bot = _make_bot()
+    cfg = _base_user_cfg({
+        "source": "wahoo",
+        "wahoo_client_id": "cid", "wahoo_client_secret": "cs", "wahoo_refresh_token": "rt",
+    })
+
+    process_user_wahoo(cfg, store, bot, None, lookback_days=7)
+
+    uid = store.upsert_user(cfg)
+    fetched = store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"]))
+    assert fetched is not None
+    assert fetched["activity_name"] == "Bad Krozingen"

@@ -21,7 +21,7 @@ except ImportError:
     import tomli as tomllib  # type: ignore[no-reattr]
 
 from garmin import GarminClient, GarminRateLimitError
-from wahoo import WahooAuthError, WahooClient, map_wahoo_activity
+from wahoo import WahooAuthError, WahooClient, map_wahoo_activity, wahoo_display_name
 from storage import ActivityStore
 from caldav_push import CalDAVPusher
 from mastodon_bot import MastodonBot
@@ -619,12 +619,26 @@ def process_user_wahoo(
             # ── Conditional sync gate ─────────────────────────────────────
             # Before the summary fetch, so an unmarked workout costs no API
             # call, no FIT download and no DB row. Re-evaluated for known
-            # workouts too — see the Garmin path.
-            sync_ok, clean_name = _apply_sync_keyword(workout.get("name"), sync_keyword)
+            # workouts too — see the Garmin path. The embedded workout_summary
+            # is what makes that possible: wahoo_display_name() finds a rename
+            # without a second request.
+            #
+            # Both names are tested, because Wahoo splits them: a rename in the
+            # app lands on the summary while the head unit's title stays put
+            # (see wahoo_display_name). Marking either one counts — a user who
+            # named the workout "#sv" on the ELEMNT itself means it just as much
+            # as one who typed it into the app afterwards.
+            device_name  = workout.get("name")
+            display_name = wahoo_display_name(workout)
+            sync_ok, clean_name = _apply_sync_keyword(display_name, sync_keyword)
+            if not sync_ok and device_name and device_name != display_name:
+                # Marker on the device title only: nothing to strip out of the
+                # name we go on to store, so clean_name stays as it is.
+                sync_ok, _ = _apply_sync_keyword(device_name, sync_keyword)
             if not sync_ok:
                 logger.info(
                     "[%s] Skipping workout %s — name %r does not contain %r.",
-                    name, wahoo_id, workout.get("name"), sync_keyword,
+                    name, wahoo_id, display_name, sync_keyword,
                 )
                 continue
 

@@ -7,6 +7,7 @@ import pytest
 from wahoo import (
     map_wahoo_activity,
     wahoo_activity_type,
+    wahoo_display_name,
     _safe_float,
     _safe_int,
 )
@@ -196,3 +197,49 @@ def test_map_wahoo_unknown_timezone_falls_back_to_utc(wahoo_workout_cycling):
     # Should not raise; local time falls back to UTC
     assert row["start_time_local"] is not None
     assert row["start_time_utc"] is not None
+
+
+# ── Wahoo's two name fields ───────────────────────────────────────────────────
+
+def test_display_name_prefers_an_edited_summary_name():
+    """A rename in the app lands on the summary; the device title stays put."""
+    workout = {"id": "80", "name": "Radfahren",
+               "workout_summary": {"name": "Thurner", "edited": True}}
+    assert wahoo_display_name(workout) == "Thurner"
+
+
+def test_display_name_ignores_an_unedited_differing_summary_name():
+    """Untouched workouts differ too ("ANDERE" vs a tidier summary) — not renames."""
+    workout = {"id": "81", "name": "ANDERE",
+               "workout_summary": {"name": "Indoor-Radfahren", "edited": None}}
+    assert wahoo_display_name(workout) == "ANDERE"
+
+
+def test_display_name_falls_back_to_summary_when_device_title_missing():
+    workout = {"id": "82", "name": None,
+               "workout_summary": {"name": "Indoor-Radfahren", "edited": None}}
+    assert wahoo_display_name(workout) == "Indoor-Radfahren"
+
+
+def test_display_name_without_any_summary():
+    assert wahoo_display_name({"id": "83", "name": "Radfahren"}) == "Radfahren"
+
+
+def test_display_name_uses_explicit_summary_argument():
+    """Callers holding a separately fetched summary get the same answer."""
+    workout = {"id": "84", "name": "Radfahren"}
+    assert wahoo_display_name(workout, {"name": "Thurner", "edited": True}) == "Thurner"
+
+
+def test_map_wahoo_activity_stores_the_rename():
+    workout = {"id": "85", "name": "Radfahren", "workout_type_id": 0}
+    row = map_wahoo_activity(1, workout, {"name": "Thurner", "edited": True})
+    assert row["activity_name"] == "Thurner"
+
+
+def test_kickr_heuristic_survives_a_rename():
+    """Renaming a trainer session must not turn it back into an outdoor ride."""
+    workout = {"id": "86", "name": "KICKR Core Ride", "workout_type_id": 0}
+    row = map_wahoo_activity(1, workout, {"name": "Zwift Alpe du Zwift", "edited": True})
+    assert row["activity_type"] == "indoor_cycling"
+    assert row["activity_name"] == "Zwift Alpe du Zwift"

@@ -456,7 +456,10 @@ keyword. Both accept `env:` references
 (`conditional_sync_wahoo_key = "env:CONDITIONAL_SYNC_WAHOO_KEY"`).
 
 **Matching** is a case-insensitive substring test, so `Ride SYNC`, `sync ride`
-and `resync` all match. On a match the marker is dropped from the name before
+and `resync` all match. On Wahoo, *either* name matches: the title the head unit
+recorded and the one you type in the app are two different fields upstream (see
+below), and marking the workout in either place counts. On a match the marker is
+dropped from the name before
 anything is stored, so the Mastodon post and CalDAV event read
 `Feierabendrunde` — the whole word containing the keyword goes, not just the
 letters (`resync test` → `test`).
@@ -476,6 +479,19 @@ against the name as it currently stands upstream, never against the stored one:
 
 Already-posted activities are left alone; unmarking one does not delete it or
 retract the post.
+
+**Wahoo keeps two names**, which is worth knowing when a marked workout does not
+sync. `workout["name"]` is the title the ELEMNT recorded — `Radfahren`, `KICKR` —
+and it never changes afterwards. Renaming in the Wahoo app writes a *separate*
+field, `workout_summary["name"]`, and flags it `edited`. Both are checked for the
+keyword, and an edited name is the one stored and posted. Two consequences:
+
+- A rename has to reach the Wahoo cloud before the sync can see it. Check
+  `workout_summary.name` on `GET /v1/workouts/{id}` if in doubt; if it still
+  shows the device title, the app has not synced the edit yet.
+- Renaming the *Garmin Connect* copy of a workout that `wahoo_sync_to_garmin`
+  uploaded has no effect on the Wahoo gate. That copy is downstream of the
+  decision being made here.
 
 **The lookback window is the deadline.** With a keyword set, each run rescans the
 full `lookback_days` window (default 30) instead of resuming from the last synced
@@ -805,6 +821,7 @@ Fixtures in `tests/fixtures/` are anonymized JSON files — no real GPS coordina
 - **10-minute gate** — activities younger than 10 minutes are skipped until the next cycle
 - **Indoor cycling deferral** — integrations (Mastodon, CalDAV) deferred to next cycle so Garmin finishes computing power
 - **Conditional sync** — keyword matching and word-wise stripping; an unmarked activity leaves no row and triggers no download or API detail call; renaming into the keyword syncs it on the next cycle, renaming out of it halts a still-pending post, and renaming a pending one posts the new name
+- **Wahoo's two name fields** — an app rename (`workout_summary.name`, `edited`) satisfies the keyword gate and is what gets stored, a marker on the device title counts too, an unedited differing summary name is not treated as a rename, and the KICKR indoor heuristic survives a rename
 
 ### Run only specific tests
 
