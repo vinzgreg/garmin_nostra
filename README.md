@@ -6,7 +6,7 @@ For each new activity it:
 - stores all metrics in a local SQLite database
 - downloads and saves the GPX file
 - renders a map image of the GPS track (OpenStreetMap tiles)
-- posts a Mastodon mention to the user with key stats and the map (visibility per-user configurable: public, unlisted, or direct DM)
+- posts a Mastodon mention to the user with key stats and the map (visibility per-user configurable: public, unlisted, followers-only, or direct DM)
 - optionally pushes a CalDAV event to e.g. Nextcloud calendar
 
 Messages and calendar entries are formatted in **German** with metric units.
@@ -20,14 +20,14 @@ Messages and calendar entries are formatted in **German** with metric units.
 | Multi-user | One `[[users]]` block per account (Garmin or Wahoo) |
 | Wahoo support | Sync from Wahoo Cloud API; optionally upload activities to Garmin Connect |
 | Conditional sync | Optional per-user, per-source opt-in: sync only activities whose name contains a keyword, and rename an activity later to change your mind |
-| Mastodon post | Bot mentions the user; visibility is `public`, `unlisted`, or `direct` (DM) per user |
+| Mastodon post | Bot mentions the user; visibility is `public`, `unlisted`, `private` (followers only), or `direct` (DM) per user |
 | Activity stats | Duration, distance, pace/speed, elevation, power, heart rate |
 | Map image | GPX track rendered as PNG, attached to the DM |
 | Elevation profile | Elevation + speed profile PNG for distance-based activities |
 | GPX + FIT files | Original GPX and FIT files downloaded and stored per activity |
 | Track signatures | Grid-cell GPS signature precomputed per activity for route-similarity comparison |
 | Insights | Per-kilometre pace/HR/cadence/power splits + negative-split/HR-drift flags, precomputed at sync time |
-| KudosMachine | Polls activity posts for favourites and auto-replies with a kudos message mentioning the fav-giver; 100 random German messages or a custom template. Only active when `mastodon_public` is `true` or `"listed"` — DMs cannot be favourited. |
+| KudosMachine | Polls activity posts for favourites and auto-replies with a kudos message mentioning the fav-giver; 100 random German messages or a custom template. Only active when `mastodon_public` is `true`, `"listed"` or `"followers"` — DMs cannot be favourited. |
 | CalDAV | Optional per-user; pushes VEVENT to an iCal compatible calendar |
 | SQLite | All Garmin data stored; queryable by user, type, time |
 | Token caching | Garmin OAuth tokens persisted per user — avoids repeated logins |
@@ -37,7 +37,7 @@ Messages and calendar entries are formatted in **German** with metric units.
 
 ## Message format
 
-The bot posts a Mastodon mention to each user. Visibility is `direct` (DM) by default — only the mentioned user sees the post. Set `mastodon_public = "listed"` for unlisted posts (visible to followers and via link), or `mastodon_public = true` for fully public posts.
+The bot posts a Mastodon mention to each user. Visibility is `direct` (DM) by default — only the mentioned user sees the post. Set `mastodon_public = "listed"` for unlisted posts (visible to followers and via link), `mastodon_public = "followers"` for followers-only posts (only the bot's followers see them), or `mastodon_public = true` for fully public posts.
 
 **Running example:**
 ```
@@ -426,7 +426,7 @@ One block per account (Garmin or Wahoo):
 | `wahoo_refresh_token` | Wahoo | OAuth refresh token (obtained via `wahoo_auth.py`) |
 | `wahoo_sync_to_garmin` | `false` | Upload Wahoo activities to Garmin Connect (requires Garmin credentials) |
 | `mastodon_handle` | — | `@user@instance` — the bot will mention this handle |
-| `mastodon_public` | `false` | Controls post visibility: `true` = public (on public timeline); `"listed"` = unlisted (followers + link, not on timeline); `false` = direct DM (only the mentioned user sees it) |
+| `mastodon_public` | `false` | Controls post visibility: `true` = public (on public timeline); `"listed"` = unlisted (followers + link, not on timeline); `"followers"` = followers only (the mentioned user sees it only if they follow the bot); `false` = direct DM (only the mentioned user sees it) |
 | `mastodon_add_mention` | — | *(optional)* Additional Mastodon handles to include in the post, e.g. `"@coach@mastodon.social, @partner@fosstodon.org"`. Only useful with `mastodon_public = false` — all mentioned handles receive the DM. Accepts a comma- or space-separated string. |
 | `mastodon_suppress_types` | `[]` | List of glob patterns (case-insensitive) to suppress Mastodon posts for matching activity types. Example: `["*pilates*", "*strength*", "yoga"]`. Wildcards: `*` matches any characters, `?` matches one character. Suppressed activities are marked as posted (no retry). |
 | `caldav_enabled` | `false` | Set `true` to push CalDAV events for this user |
@@ -914,7 +914,7 @@ The bootstrap script handles MFA — complete any MFA challenge in the browser w
 The `staticmap` library fetches tiles from `tile.openstreetmap.org`. Make sure the container has outbound internet access. Indoor activities without GPS will not produce a map.
 
 **Mastodon post not visible**
-The default visibility is `direct` (DM) — the post only appears in the mentioned user's DM/notifications timeline, not publicly. Set `mastodon_public = "listed"` for unlisted posts (visible to followers and on the bot's profile, but not on the public timeline), or `mastodon_public = true` for fully public posts. On some instances, mentions from unfollowed accounts land in filtered notifications.
+The default visibility is `direct` (DM) — the post only appears in the mentioned user's DM/notifications timeline, not publicly. Set `mastodon_public = "listed"` for unlisted posts (visible to followers and on the bot's profile, but not on the public timeline), `mastodon_public = "followers"` for followers-only posts (the mentioned user must follow the bot to see them), or `mastodon_public = true` for fully public posts. On some instances, mentions from unfollowed accounts land in filtered notifications.
 
 To CC additional accounts on a DM post, add `mastodon_add_mention = "@other@instance"` to the user block — all mentioned handles receive the DM.
 

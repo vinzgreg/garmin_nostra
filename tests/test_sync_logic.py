@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from sync import _apply_sync_keyword, process_user, process_user_wahoo
+from sync import _apply_sync_keyword, _mastodon_visibility, process_user, process_user_wahoo
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -894,3 +894,14 @@ def test_wahoo_rename_reaches_mastodon_without_conditional_sync(MockWahoo, store
     fetched = store.get_wahoo_activity(uid, str(wahoo_workout_cycling["id"]))
     assert fetched is not None
     assert fetched["activity_name"] == "Bad Krozingen"
+
+
+@pytest.mark.parametrize("value,expected", [
+    (True, "public"),
+    ("listed", "unlisted"),
+    ("followers", "private"),
+    (False, "direct"),
+    (None, "direct"),
+])
+def test_mastodon_visibility_mapping(value, expected):
+    assert _mastodon_visibility(value) == expected

@@ -102,6 +102,7 @@ name             = "alice"
 garmin_username  = "alice@example.com"
 garmin_password  = "garmin_password_alice"
 mastodon_handle  = "@alice@fosstodon.org"
+# mastodon_public = "followers"   # false=DM (default) | "followers" | "listed"=unlisted | true=public
 caldav_enabled   = true
 # suppressKudos  = true   # uncomment to opt out of kudos replies
 # Suppress Mastodon posts for matching activity types (glob patterns, case-insensitive).

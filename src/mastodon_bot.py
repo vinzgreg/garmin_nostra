@@ -85,6 +85,7 @@ class MastodonBot:
         *visibility* is passed directly to the Mastodon API:
           "public"   — on the public timeline
           "unlisted" — accessible via link, shown to followers
+          "private"  — followers only
           "direct"   — DM, only visible to the mentioned user
         Returns the Mastodon status ID of the posted status, or None on failure.
         """

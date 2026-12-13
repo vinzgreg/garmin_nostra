@@ -143,12 +143,15 @@ def _mastodon_visibility(mastodon_public) -> str:
 
     true    → "public"   (on public timeline)
     "listed" → "unlisted" (followers + link, not on timeline)
+    "followers" → "private" (followers only; not reachable via link)
     false   → "direct"   (DM — only the mentioned user sees it)
     """
     if mastodon_public is True:
         return "public"
     if mastodon_public == "listed":
         return "unlisted"
+    if mastodon_public == "followers":
+        return "private"
     return "direct"
 
 
